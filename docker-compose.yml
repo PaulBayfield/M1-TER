@@ -1,0 +1,119 @@
+services:
+
+  db:
+    container_name: postgres
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-oreof_rag}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-oreof_rag}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Le modèle est téléchargé automatiquement au premier démarrage.
+  # Décommenter la section 'deploy' pour activer le support GPU NVIDIA.
+  ollama:
+    container_name: ollama
+    image: ollama/ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    environment:
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-mistral-nemo}
+    volumes:
+      - ollama_data:/root/.ollama
+      - ./docker/ollama-entrypoint.sh:/entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "-c", "sed 's/\\r//g' /entrypoint.sh > /tmp/ep.sh && sh /tmp/ep.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 120s
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  api:
+    container_name: api
+    build: .
+    restart: unless-stopped
+    command: uv run python -m src.api.server
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: db
+      OLLAMA_HOST: http://ollama:11434
+      DEBUG: "false"
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  ui:
+    container_name: ui
+    build: .
+    restart: unless-stopped
+    command: >
+      uv run python -m streamlit run src/ui/app.py
+      --server.port=8501
+      --server.address=0.0.0.0
+      --server.headless=true
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    environment:
+      API_HOST: "api:8000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # Ingestion (tâche ponctuelle)
+  # Lancer avec : docker compose run --rm ingest
+  ingest:
+    build: .
+    restart: "no"
+    command: uv run python -m src.rag.ingest
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: db
+      OLLAMA_HOST: http://ollama:11434
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    profiles:
+      - ingest
+
+volumes:
+  pgdata:
+  ollama_data:
+  hf_cache:

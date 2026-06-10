@@ -1,0 +1,7 @@
+# Force LF line endings for shell scripts regardless of the OS
+*.sh text eol=lf
+
+# Force LF for other text files that must not be CRLF in containers
+*.env text eol=lf
+Dockerfile text eol=lf
+docker-compose*.yml text eol=lf
